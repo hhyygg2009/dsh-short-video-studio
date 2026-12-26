@@ -329,6 +329,7 @@ node scripts/import-comfy.mjs exported.json \
   "canvasHome": "tab",
   "archiveRoot": "",
   "baseUrl": "http://localhost:8188",
+  "additionalComfyUrls": [],
   "apiKey": "",
   "pollMs": 2000,
   "timeoutMs": 900000,
@@ -349,7 +350,31 @@ node scripts/import-comfy.mjs exported.json \
 - `strategies`：**你自己命名并组合的策略**（capability → `[{ id, name, tiers }]`）。设置页「＋ 新增策略（命名 + 逐档组合）」写这里，可重命名 / **编辑档位** / 删除，上限 24 条/能力；`tiers` **只需 ≥1 个档位**，而**策略定义了它提供哪些档位**（没写的档位不属于它，请求会显式报错而不是回退）；指向不存在实现的选择在投影时被丢弃（不留死引用）；
 - `strategyOf`：最近一次点过的策略 id（capability → 策略 id），**只用于 UI 点亮与消歧**（某条用户策略的组合恰好等于默认时，避免两个单选同时点亮）；真正生效的仍然是 `tiers`；
 - `assetOverrides`：覆盖资产文件（同 `$assets` 机制，优先级最高）。**精确匹配该档 id 的覆盖 > 旧 id 继承的覆盖**（`minimax-h3-ref2v-*` 继承 `minimax-h3-ref2v`、`*-balanced*` 额外继承 `minimax-h3-ref2v-8step`、`minimax-h3-i2v-*` 继承 `minimax-h3-i2v`）；
-- `apiKey` 非空时请求带 `Authorization: Bearer`（适配需鉴权的 ComfyUI 网关）。
+- `apiKey` 非空时，仅向主实例发送 `Authorization: Bearer`（适配需鉴权的 ComfyUI 网关）。
+
+### 双 GPU（两个 ComfyUI 进程）
+
+双卡版来自 [fork 的 `dual-comfyui` 分支](https://github.com/hhyygg2009/dsh-short-video-studio/tree/dual-comfyui)，不是上游 npm 版。若需要安装，可从该分支克隆源码，再用 DSH 安装本地目录（同名插件，安装会切换当前插件来源）。
+
+```bash
+git clone --branch dual-comfyui --single-branch https://github.com/hhyygg2009/dsh-short-video-studio.git
+dsh plugin --profile web add "file:$PWD/dsh-short-video-studio"
+```
+
+在 **设置 → ComfyUI → 连接** 中，将主地址设为 `http://127.0.0.1:8180`，附加实例填 `http://127.0.0.1:8181`，然后保存。也可在配置文件中合并以下两项，不必覆盖其他配置：
+
+```json
+{
+  "baseUrl": "http://127.0.0.1:8180",
+  "additionalComfyUrls": ["http://127.0.0.1:8181"]
+}
+```
+
+- 在宿主机分别给两进程绑定 GPU 0 和 GPU 1，例如使用 `--cuda-device 0` / `--cuda-device 1`。两边可共用模型库，但请分别设置输出、用户和临时目录；两边安装同一套模型和所需自定义节点。插件不会启动或改绑 ComfyUI。
+- 不同会话的独立任务可并行：优先选择队列较短且具备清单所需节点的在线实例，负载打平时轮转。一个任务（包括批内多张图或分块超分）从上传到下载始终使用同一实例。单个推理不会横跨两张卡；同一画布的渲染串行，现有审批和逐镜自检门不变。
+- 提交前可以跳过离线实例或缺节点的实例；提交结果未知、执行失败或下载失败时不会换卡重投。链式续接固定到源镜头的实例；找不到归属或源实例离线时不会读另一实例上的 latent。`handoff=auto` 可在提交前改用本地视频文件交接并说明原因，`handoff=latent` 不会自动降级。
+- 附加地址只接受 `localhost`、`127.0.0.1` 或 `[::1]` 上的 HTTP(S) 服务，每行一个；同一个端口的回环地址别名会去重，主实例的密钥不会发送给附加实例。清空附加地址恢复单实例。如果设置了环境变量 `DSH_SVS_COMFY_URL`，它仍优先决定主地址。
+- `npm run smoke:comfy-pool` 用两个模拟实例验证分流、源实例归属和失败行为，不需要 GPU，也不会向真实 ComfyUI 提交任务。
 
 > **关于"某能力的默认工作流是哪一个"**：**已分档能力（H3 视频）不用 `preferred` 解析档位**——档位由 `tiers` 配置或**各实现里该档的首选**（priority 降序 → 非加速优先 → id 升序）决定（见 [`docs/tier-strategy-design.md`](https://github.com/fengyungithub/dsh-short-video-studio/blob/main/docs/tier-strategy-design.md)）。`preferred` 对**未分档清单**（图片能力、你导入的自定义清单）仍是固定选择；没有 `preferred` 时取候选列表第一个，顺序是**确定性的**：`priority` 降序（缺省 0），相同则按 `id` 升序。想让某份清单**永不被选为隐式默认**（实验性、依赖自定义节点），在它的 JSON 里写负数 `priority`（内置的 PDD 清单用 `-30`；显式在设置页选进策略仍可用，缺节点时如实置灰而不是静默换实现）。`internal: true` 的诊断清单（如 `minimax-h3-ref2v-sol-stats`）则完全不参与解析。要显式钉住未分档能力的默认：
 >

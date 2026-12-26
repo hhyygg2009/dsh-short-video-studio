@@ -5,7 +5,8 @@
  *  1) 真跑一遍「ComfyUI 设置页」渲染（喂真实 /api/workflows 形状的数据），断言
  *     策略条目、逐档下拉、可用性告警、未分级清单、导入表单的组名/档位字段都在；
  *  2) 断言工具条命令行拼装：档位三档 → tier= + 尺寸随档位（fast 832 / 其余 1344）；
- *  3) 断言 tierPick 的取值与后端解析同源（配置选择 > 注册表首选）。
+ *  3) 断言 tierPick 的取值与后端解析同源（配置选择 > 注册表首选）；
+ *  4) 断言附加 ComfyUI 实例地址的加载、编辑、保存与清空。
  *
  * 用法：node scripts/smoke-client-settings.mjs
  */
@@ -139,8 +140,11 @@ console.log('\n[2] 工具条命令行拼装（tier= 与尺寸随档位）')
   ok('r2v 档位列表来自矩阵', r2vTiers.length > 0 && r2vTiers.includes('fast'), r2vTiers.join(','))
   ok('i2v 档位列表来自矩阵（已补齐 balanced）', i2vTiers.join(',') === 'fast,balanced,quality', i2vTiers.join(','))
   ok('默认档位 = 列表首个（非写死）', T.GEN_DEFAULT.videoTier === '' && T.GEN_DEFAULT.imageTier === '')
-  const i2iModes = T.modesOf(apiPayload, 'image.image2image')
-  ok('图片 i2i「档位」读清单 modes', i2iModes.length > 0, i2iModes.join(','))
+  // 内置 i2i 工作流已分档，只有旧式未分档清单才提供 modes 轴。
+  const i2iTiers = T.tiersOf(apiPayload, 'image.image2image')
+  eq('内置图片 i2i 档位来自矩阵', i2iTiers.join(','), 'fast,balanced,quality')
+  const legacyI2i = { capabilities: [{ capability: 'image.image2image', unclassified: [{ modes: ['fast', 'quality'] }] }] }
+  eq('未分档图片 i2i 仍可读取旧式清单 modes', T.modesOf(legacyI2i, 'image.image2image').join(','), 'fast,quality')
   // 图片已并入 tier 体系（一档一清单）：t2i 的档位列表来自矩阵，长边来自该档清单
   const t2iTiers = T.tiersOf(apiPayload, 'image.text2image')
   ok('图片 t2i 档位列表来自矩阵', t2iTiers.length > 0 && t2iTiers.includes('fast'), t2iTiers.join(','))
@@ -418,3 +422,70 @@ console.log('\n[7] 归档路径：宿主系统目录选择器（浏览…）')
   }
   fakeRemote = { directoryPicker: { pick: async () => ({ ok: true, value: '/Volumes/nas/dsh-archive' }) } }
 }
+
+console.log('\n[8] 连接：附加 ComfyUI 实例地址')
+{
+  const posts = []
+  const config = { ...cfgFixture, baseUrl: 'http://127.0.0.1:8180', apiKey: 'primary-key' }
+  const loaded = ['http://127.0.0.1:8181', 'http://localhost:8182']
+  let rejection = ''
+  global.fetch = async (url, opts) => {
+    let body = apiPayload
+    if (String(url).includes('/api/config')) {
+      if (opts?.method === 'POST') {
+        posts.push(JSON.parse(opts.body))
+        body = rejection ? { ok: false, error: rejection } : { ok: true }
+      } else {
+        body = { ok: true, config }
+      }
+    }
+    return { json: async () => body }
+  }
+  const extraInput = (tree) => findAll(tree, (n) => n.type === 'textarea' && n.props.name === 'additionalComfyUrls')[0]
+  const isStatus = (n) => n.props.role === 'status'
+  const save = (tree) => {
+    const row = findAll(tree, (n) => n.type === 'div' && findAll(n.props.children, isStatus).length > 0).at(-1)
+    const button = findAll(row, (n) => n.type === 'button' && textOf(n) === '保存配置')[0]
+    button.props.onClick()
+  }
+
+  resetHooks()
+  let tree = await renderStable(settingsComponent, {})
+  eq('旧配置没有附加实例时显示空白', extraInput(tree)?.props.value, '')
+
+  config.additionalComfyUrls = loaded
+  resetHooks()
+  tree = await renderStable(settingsComponent, {})
+  eq('回显所有附加地址，每行一个', extraInput(tree)?.props.value, loaded.join('\n'))
+  save(tree)
+  tree = await renderStable(settingsComponent, {})
+  eq('不编辑时保存也保留所有附加地址', JSON.stringify(posts.at(-1)?.additionalComfyUrls), JSON.stringify(loaded))
+
+  const draft = '  http://127.0.0.1:8181 \n\n https://localhost:8183 \n'
+  extraInput(tree).props.onChange({ target: { value: draft } })
+  tree = await renderStable(settingsComponent, {})
+  eq('编辑时保留空行和空格，方便继续输入', extraInput(tree)?.props.value, draft)
+  save(tree)
+  tree = await renderStable(settingsComponent, {})
+  eq('保存时发送按原顺序去空白的地址数组', JSON.stringify(posts.at(-1)?.additionalComfyUrls),
+    JSON.stringify(['http://127.0.0.1:8181', 'https://localhost:8183']))
+  eq('保存附加地址时主实例地址不变', posts.at(-1)?.baseUrl, config.baseUrl)
+  eq('保存附加地址时主实例密钥不变', posts.at(-1)?.apiKey, config.apiKey)
+  eq('连接区显示保存成功', textOf(findAll(tree, isStatus)[0]), '已保存 ✓')
+
+  extraInput(tree).props.onChange({ target: { value: '' } })
+  tree = await renderStable(settingsComponent, {})
+  save(tree)
+  tree = await renderStable(settingsComponent, {})
+  eq('清空后明确发送空数组以移除已存地址', JSON.stringify(posts.at(-1)?.additionalComfyUrls), '[]')
+
+  rejection = '附加实例必须是本机回环地址'
+  extraInput(tree).props.onChange({ target: { value: 'https://example.invalid' } })
+  tree = await renderStable(settingsComponent, {})
+  save(tree)
+  tree = await renderStable(settingsComponent, {})
+  eq('连接区显示服务端拒绝原因', textOf(findAll(tree, isStatus)[0]), '保存失败: ' + rejection)
+}
+
+console.log(`\n${pass} passed, ${fail} failed`)
+if (fail) process.exitCode = 1
