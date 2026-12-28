@@ -376,6 +376,10 @@ dsh plugin --profile web add "file:$PWD/dsh-short-video-studio"
 - 附加地址只接受 `localhost`、`127.0.0.1` 或 `[::1]` 上的 HTTP(S) 服务，每行一个；同一个端口的回环地址别名会去重，主实例的密钥不会发送给附加实例。清空附加地址恢复单实例。如果设置了环境变量 `DSH_SVS_COMFY_URL`，它仍优先决定主地址。
 - `npm run smoke:comfy-pool` 用两个模拟实例验证分流、源实例归属和失败行为，不需要 GPU，也不会向真实 ComfyUI 提交任务。
 
+**输入框下方的任务进度**（`1.19.0-dual.2` 起）：只要任一已配置实例正在运行或有排队任务，就显示对应端口、运行数、排队数和计划步数。有采样进度时显示实际步骤及更新时间；`8/8` 表示采样条走完，不代表成片已经写完。两路空闲时自动隐藏。进度条复用插件现有连接配置，不需要再填一遍。可将本机的 [8180/8181 配置示例](examples/dual-comfyui-config.json) **合并**进已有配置，保留其他选项和密钥。
+
+任务数和计划步数来自 ComfyUI 队列；本机实例的步骤来自可读取的采样日志，缺失时只显示不确定状态，不猜百分比。不接管提交客户端的 WebSocket，不会改变队列。交互位置参考 [dsh-comfyui](https://github.com/mugencomic/dsh-comfyui)。
+
 > **关于"某能力的默认工作流是哪一个"**：**已分档能力（H3 视频）不用 `preferred` 解析档位**——档位由 `tiers` 配置或**各实现里该档的首选**（priority 降序 → 非加速优先 → id 升序）决定（见 [`docs/tier-strategy-design.md`](https://github.com/fengyungithub/dsh-short-video-studio/blob/main/docs/tier-strategy-design.md)）。`preferred` 对**未分档清单**（图片能力、你导入的自定义清单）仍是固定选择；没有 `preferred` 时取候选列表第一个，顺序是**确定性的**：`priority` 降序（缺省 0），相同则按 `id` 升序。想让某份清单**永不被选为隐式默认**（实验性、依赖自定义节点），在它的 JSON 里写负数 `priority`（内置的 PDD 清单用 `-30`；显式在设置页选进策略仍可用，缺节点时如实置灰而不是静默换实现）。`internal: true` 的诊断清单（如 `minimax-h3-ref2v-sol-stats`）则完全不参与解析。要显式钉住未分档能力的默认：
 >
 > ```jsonc
